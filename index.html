@@ -545,8 +545,9 @@ function loginView(msg){
 (async () => {
   if (location.hash.startsWith("#local")) { const t = location.hash.slice(6); if (t) S.tab = t; /* harness preview: python3 -m http.server in sales-dashboard/, open index.html#local */
     try { const r = await fetch("api/.data/dash-data.json"); S.D = await r.json(); CFG.GHL_LOC = S.D.config.loc || ""; render(); } catch (e) { showError(e); } return; }
-  if (!S.token) return loginView("");
-  try { await load(false); } catch (err) { loginView(err.message); }
+  /* 2026-12-11 (Patrick): no password. The page loads straight away. */
+  $("#app").innerHTML = `<div class="login card"><h1 style="font-size:22px">SCA Sales Dashboard</h1><div class="sub">Loading…</div></div>`;
+  try { await load(false); } catch (err) { $("#app").innerHTML = ""; showError(err); }
   setInterval(() => { if (document.visibilityState === "visible" && S.D) load(false).catch(() => {}); }, 5 * 60 * 1000);
 })();
 </script>
