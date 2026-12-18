@@ -58,10 +58,6 @@ select,input{font-family:var(--ui);font-size:13px;color:var(--ink);background:va
 .tile .d{font-size:12px;color:var(--ink-3);margin-top:6px;border-top:1px solid var(--hair-2);padding-top:6px}
 .delta{font-family:var(--mono);font-size:11px;padding:1px 6px;border-radius:9px;margin-right:4px}
 .delta.up{background:var(--good-bg);color:var(--good)}.delta.dn{background:var(--crit-bg);color:var(--crit)}.delta.flat{background:var(--surface-2);color:var(--ink-3)}
-.road{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
-.road .big{font-family:var(--display);font-size:34px;color:var(--ink)}
-.road .bar{flex:1;min-width:260px;height:22px;background:var(--surface-2);border-radius:11px;overflow:hidden;display:flex}
-.road .bar i{display:block;height:100%} .road .bar .w{background:var(--good)} .road .bar .dep{background:#8FC6A8}
 .flow .row{display:grid;grid-template-columns:90px 1fr 120px;align-items:center;gap:12px;margin:8px 0}
 .flow .lbl{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)}
 .flow .bar{height:40px;background:var(--surface-2);border-radius:6px;overflow:hidden;cursor:pointer}
@@ -201,7 +197,6 @@ function render(){
   const delta = (a, b, fmt, invert) => { if (pm == null || b == null || a == null) return ""; const d = b ? (a - b) / Math.abs(b) : (a ? 1 : 0); const cls = Math.abs(d) < .005 ? "flat" : ((d > 0) !== !!invert ? "up" : "dn"); return `<span class="delta ${cls}">${d > 0 ? "▲" : d < 0 ? "▼" : "•"} ${Math.abs(100 * d).toFixed(0)}%</span><span class="muted">vs ${fmt(b)}</span>`; };
   const srcPills = Object.entries(D.sources).map(([k,v]) => `<span class="pill"><i class="dot ${v.ok ? "" : "bad"}"></i>${k} ${v.ok ? ago(v.asOf) : "failed"}</span>`).join("");
   const fails = D.checks.filter(c => !c.ok && c.level !== "warn"), warns = D.checks.filter(c => !c.ok && c.level === "warn");
-  const roadWon = D.deals.filter(d => !d.deposit).length, roadDep = D.deals.filter(d => d.deposit).length, N = D.config.roadToN || 250;
   const cohortOpts = D.cohorts.filter(c => c.zoom && c.date >= TRACKED_FROM).slice().reverse().map(c => `<option value="${c.date}" ${S.cohort === c.date ? "selected" : ""}>${fmtD(c.start)}${c.zoom ? "" : " (no Zoom)"}</option>`).join("");
   const recon = (lhs, parts) => { const sum = parts.reduce((s,p) => s + p[1], 0); return `<div><span class="${sum === lhs ? "ok" : "bad"}">${sum === lhs ? "✓" : "✗"}</span> ${parts.map(p => `${p[0]} ${p[1]}`).join(" + ")} = ${sum}${sum === lhs ? "" : " ≠ " + lhs}</div>`; };
 
@@ -232,13 +227,6 @@ function render(){
   <div class="tabs" role="tablist">${tab("sales","Sales")}${tab("webinars","Webinars")}${tab("texts","Text messages")}${tab("checks","Data checks")}</div>
 
   <div data-pane="sales" ${S.tab === "sales" ? "" : "hidden"}>
-  <div class="card road" style="margin-top:10px">
-    <div><div class="k" style="font-size:10.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)">Road to ${N} students</div>
-      <div class="big">${roadWon + roadDep} <span class="muted" style="font-size:16px">/ ${N} · ${Math.max(N - roadWon - roadDep, 0)} to go</span></div></div>
-    <div class="bar" title="paid in full ${roadWon}, payment plans ${roadDep}"><i class="w" style="width:${Math.min(100, 100 * roadWon / N)}%"></i><i class="dep" style="width:${Math.min(100 - Math.min(100, 100 * roadWon / N), 100 * roadDep / N)}%"></i></div>
-    <div class="small"><span class="mono" style="cursor:pointer" data-list="deals-pif">${roadWon} paid in full</span> · <span class="mono" style="cursor:pointer" data-list="deals-plan">${roadDep} on plans</span>${D.config.dealsSince ? " · since " + fmtD(D.config.dealsSince + "T12:00:00-07:00") : ""}</div>
-  </div>
-
   <div class="sec"><div class="sec-h"><h2>Cash collected</h2><span class="tag">${esc(r.label)}</span></div>
   <div class="grid g5">
     ${tile("Total cash collected", money(m.cash), m.pay.length, delta(m.cash, pm && pm.cash, money), "pay-all")}
