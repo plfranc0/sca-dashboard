@@ -174,10 +174,12 @@ function metrics(r){
   const T = trustedStats(B);
   // 2026-12-18 (JJ): qualified show rate = the same show rate, only calls whose person answered the Typeform as Qualified.
   const tq = B.filter(b => b.trusted && b.qualified && ["showed","noshow","owed"].includes(b.outcome)), tqShowed = tq.filter(b => b.outcome === "showed").length;
+  // 2026-12-18 (Patrick): qualified close rate = the same close rate, only shows whose person answered the Typeform as Qualified.
+  const tqShows = tq.filter(b => b.outcome === "showed"), tqWon = tqShows.filter(b => b.won).length;
   // 2026-12-18 (JJ): cancelled calls since the Dispo form, split by whether a person on the team reached out after the cancel.
   const cancelChecked = cancelled.filter(b => b.touchChecked), cancelYes = cancelChecked.filter(b => b.touch), cancelNo = cancelChecked.filter(b => !b.touch);
   const touchH = cancelYes.map(b => (b.touch.t - Date.parse(b.cancelledAt)) / 3600e3).sort((x, y) => x - y), touchMedianH = touchH.length ? touchH[Math.floor(touchH.length / 2)] : null;
-  return { tqN: tq.length, tqShowed, qShowRate: tq.length ? tqShowed / tq.length : null, cancelChecked, cancelYes, cancelNo, touchMedianH, B, showed, noshow, owed, cancelled, upcoming, resched, unknown, won, qualified, happened, pay, cash, first, inst,
+  return { tqN: tq.length, tqShowed, qShowRate: tq.length ? tqShowed / tq.length : null, tqShows, tqWon, qCloseRate: tqShows.length ? tqWon / tqShows.length : null, cancelChecked, cancelYes, cancelNo, touchMedianH, B, showed, noshow, owed, cancelled, upcoming, resched, unknown, won, qualified, happened, pay, cash, first, inst,
     firstWon: first.filter(p => !p.deposit), firstDep: first.filter(p => p.deposit), dealsWon, cashOnWon, revenueWon, T,
     showRate: T.happened ? T.showed / T.happened : null, closeRate: T.showed ? T.won / T.showed : null,
     closeBooked: B.length ? won.length / B.length : null, aov: won.length ? cashOnWon / won.length : null,
@@ -265,6 +267,7 @@ function render(){
     ${rate("Show rate", m.showRate, `${m.T.showed} of ${m.T.happened} calls`, trustedDelta(m.showRate, pm && pm.showRate, pm && pm.T.happened))}
     ${rate("Qualified show rate", m.qShowRate, `${m.tqShowed} of ${m.tqN} calls with a Qualified application`, trustedDelta(m.qShowRate, pm && pm.qShowRate, pm && pm.tqN))}
     ${rate("Close rate", m.closeRate, `${m.T.won} of ${m.T.showed} shows`, trustedDelta(m.closeRate, pm && pm.closeRate, pm && pm.T.showed))}
+    ${rate("Qualified close rate", m.qCloseRate, `${m.tqWon} of ${m.tqShows.length} shows with a Qualified application`, trustedDelta(m.qCloseRate, pm && pm.qCloseRate, pm && pm.tqShows.length), null, "b-qshows")}
     ${rate("Close ÷ booked", m.closeBooked, `${m.won.length} of ${m.B.length} booked`, delta(m.closeBooked, pm && pm.closeBooked, v => pct(v,1)))}
     ${rate("Cancel rate", m.cancelRate, `${m.cancelled.length} of ${m.B.length} booked · rescheduled calls not counted`, delta(m.cancelRate, pm && pm.cancelRate, v => pct(v,1)))}
     ${rate("Reschedule rate", m.reschedRate, `${m.resched.length} of ${m.B.length} booked · cancelled, then booked again`, delta(m.reschedRate, pm && pm.reschedRate, v => pct(v,1)))}
@@ -319,7 +322,7 @@ function render(){
 function tile(k, v, n, d, list, cls){ return `<div class="card tile" data-list="${list}"><div class="k">${k}<span class="n">${num(n)}</span></div><div class="v ${cls || ""}">${v}</div><div class="d">${d}</div></div>`; }
 function state(k, v, d, list, cls){ return `<div class="state ${cls || ""}" data-list="${list}"><div class="k">${k}</div><div class="v">${num(v)}</div><div class="d">${d}</div></div>`; }
 function flowRow(k, v, max, color, note, d, list){ return `<div class="row"><div class="lbl">${k}</div><div class="bar" data-list="${list}"><i style="background:${color};width:${max ? Math.max(8, 100 * v / max) : 0}%">${num(v)}</i></div><div class="meta">${d || ""}</div></div>`; }
-function rate(k, v, f, d, fmt){ const show = v == null ? "—" : (fmt ? fmt(v) : pct(v, 1)); return `<div class="card tile" style="cursor:default"><div class="k">${k}</div><div class="v sm">${show}</div><div class="d"><span class="muted">${f}</span>${d ? "<br>" + d : ""}</div></div>`; }
+function rate(k, v, f, d, fmt, list){ const show = v == null ? "—" : (fmt ? fmt(v) : pct(v, 1)); return `<div class="card tile" ${list ? `data-list="${list}"` : `style="cursor:default"`}><div class="k">${k}</div><div class="v sm">${show}</div><div class="d"><span class="muted">${f}</span>${d ? "<br>" + d : ""}</div></div>`; }
 
 const OUT = [["won","Won","#9AD9B3"],["deposit","Deposit","#C9EBD6"],["followup","Follow-up","#A9C8F2"],["lost","Lost","#F6D97A"],["dq","DQ","#F3A6A2"],["noshow","No-show","#D9D4D1"],["owedx","Owed (no dispo)","#F1C4B5"]];
 function outcomeClass(b){ if (b.outcome === "owed") return "owedx"; if (b.outcome === "noshow") return "noshow"; const c = b.dispoClass; if (c === "deposit") return "deposit"; if (b.won) return "won"; return ["followup","lost","dq"].includes(c) ? c : "followup"; }
@@ -476,7 +479,7 @@ function listFor(key){
   const B = m.B;
   const byO = o => B.filter(b => b.outcome === o);
   const map = {
-    "b-all": ["Booked", B, bRow], "b-showed": ["Showed", byO("showed"), bRow], "b-won": ["Won (banked)", B.filter(b => b.won), bRow], "b-qualified": ["Qualified booked", m.qualified, bRow],
+    "b-all": ["Booked", B, bRow], "b-showed": ["Showed", byO("showed"), bRow], "b-won": ["Won (banked)", B.filter(b => b.won), bRow], "b-qualified": ["Qualified booked", m.qualified, bRow], "b-qshows": ["Qualified calls that showed, since 10/15 (won column = closed)", m.tqShows, bRow],
     "b-upcoming": ["Upcoming", byO("upcoming"), bRow], "b-cancelled": ["Cancelled (not rebooked)", byO("cancelled"), bRow], "b-rescheduled": ["Rescheduled (cancelled, then booked again)", byO("rescheduled"), bRow], "b-noshow": ["No-show", byO("noshow"), bRow], "b-owed": ["Owed: held, no dispo filed", byO("owed"), bRow],
     "b-unknown": ["Unknown (before the Dispo form)", byO("unknown"), bRow], "b-reported": ["Reported won on the dispo form, no Whop money", B.filter(b => b.reportedNotBanked), bRow],
     "pay-all": ["SCA payments in the period", m.pay, pRow], "pay-first": ["First payments (new deals)", m.first, pRow], "pay-inst": ["Installments on earlier deals", m.inst, pRow],
@@ -529,6 +532,7 @@ const HOWTO = `<dl>
 <dt>Owed vs Unknown</dt><dd>Owed = a call since 10/15 that happened with no dispo form. Unknown = the same before 10/15, when nobody marked calls; that history is shown, not judged.</dd>
 <dt>Dispo form wins</dt><dd>When a dispo form is filed for a call, its outcome is what the board shows, even if the GHL appointment status says something else. A form is matched to the call by appointment id, else by the person: the call on the form's date, or a call up to 45 days before it was filed (late forms), preferring one GHL did not cancel. A form that fits no booking (most often a follow-up call set up by hand) is listed, not counted.</dd>
 <dt>Qualified show rate</dt><dd>Show rate for calls where the person answered the application as Qualified (can invest), since 10/15.</dd>
+<dt>Qualified close rate</dt><dd>Close rate for the same Qualified calls: Qualified shows that closed on Whop ÷ Qualified shows, since 10/15. Click it to see the calls.</dd>
 <dt>Cancelled calls: followed up?</dt><dd>Contacted = after the cancel, someone on the team called (answered or not), texted, emailed or DMed her from GHL or SendBlue. Workflow, campaign and bulk messages do not count. Cancel time = when the appointment was last changed in GHL.</dd>
 <dt>Money</dt><dd>All cash comes from Whop. Still to collect = the balance on payment plans that are paying on schedule (the dispo form's deal value when there is one, else the Whop plan schedule). Behind = plans with a balance and no payment for one billing period plus 10 days. Old plans the same person replaced with a newer one are left out.</dd>
 <dt>Click anything</dt><dd>Every tile, bar, segment and scorecard number opens the list of people behind it, with GHL links and a CSV button. If a number looks wrong, open its list.</dd>
