@@ -46,9 +46,9 @@ select,input{font-family:var(--ui);font-size:13px;color:var(--ink);background:va
 .sec-h .tag{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);font-weight:700}
 .sec-h .note{font-size:12px;color:var(--ink-3)}
 .grid{display:grid;gap:12px}
-.g4{grid-template-columns:repeat(4,1fr)} .g3{grid-template-columns:repeat(3,1fr)} .g6{grid-template-columns:repeat(6,1fr)} .g2{grid-template-columns:2fr 1fr}
-@media (max-width:1000px){.g4,.g6{grid-template-columns:repeat(2,1fr)} .g3,.g2{grid-template-columns:1fr}}
-@media (max-width:560px){.g4,.g6{grid-template-columns:1fr}}
+.g4{grid-template-columns:repeat(4,1fr)} .g5{grid-template-columns:repeat(5,1fr)} .g3{grid-template-columns:repeat(3,1fr)} .g6{grid-template-columns:repeat(6,1fr)} .g2{grid-template-columns:2fr 1fr}
+@media (max-width:1000px){.g4,.g5,.g6{grid-template-columns:repeat(2,1fr)} .g3,.g2{grid-template-columns:1fr}}
+@media (max-width:560px){.g4,.g5,.g6{grid-template-columns:1fr}}
 .card{background:var(--surface);border:1px solid var(--hair);border-radius:10px;padding:14px 16px;box-shadow:var(--shadow)}
 .tile{cursor:pointer;position:relative} .tile:hover{border-color:var(--accent)}
 .tile .k{font-size:10.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);display:flex;justify-content:space-between;gap:6px}
@@ -176,7 +176,12 @@ function metrics(r){
   // Rates that divide by shows use only calls on or after the Dispo form go-live, where every result is recorded.
   // Before it, a call only counts as a show when Whop proves a sale, which would inflate close rate.
   const T = trustedStats(B);
-  return { B, showed, noshow, owed, cancelled, upcoming, resched, unknown, won, qualified, happened, pay, cash, first, inst,
+  // 2026-12-18 (JJ): qualified show rate = the same show rate, only calls whose person answered the Typeform as Qualified.
+  const tq = B.filter(b => b.trusted && b.qualified && ["showed","noshow","owed"].includes(b.outcome)), tqShowed = tq.filter(b => b.outcome === "showed").length;
+  // 2026-12-18 (JJ): cancelled calls since the Dispo form, split by whether a person on the team reached out after the cancel.
+  const cancelChecked = cancelled.filter(b => b.touchChecked), cancelYes = cancelChecked.filter(b => b.touch), cancelNo = cancelChecked.filter(b => !b.touch);
+  const touchH = cancelYes.map(b => (b.touch.t - Date.parse(b.cancelledAt)) / 3600e3).sort((x, y) => x - y), touchMedianH = touchH.length ? touchH[Math.floor(touchH.length / 2)] : null;
+  return { tqN: tq.length, tqShowed, qShowRate: tq.length ? tqShowed / tq.length : null, cancelChecked, cancelYes, cancelNo, touchMedianH, B, showed, noshow, owed, cancelled, upcoming, resched, unknown, won, qualified, happened, pay, cash, first, inst,
     firstWon: first.filter(p => !p.deposit), firstDep: first.filter(p => p.deposit), dealsWon, cashOnWon, revenueWon, T,
     showRate: T.happened ? T.showed / T.happened : null, closeRate: T.showed ? T.won / T.showed : null,
     closeBooked: B.length ? won.length / B.length : null, aov: won.length ? cashOnWon / won.length : null,
@@ -204,7 +209,7 @@ function render(){
   const owedN = m.owed.length; if (owedN) needs.push(`<span data-list="b-owed">${owedN} held call${owedN === 1 ? "" : "s"} with no dispo</span>`);
   const offR = D.bookings.filter(b => !b.onRoster && b.outcome !== "cancelled" && Date.parse(b.startAt) >= Date.now() - 7 * 864e5 && Date.parse(b.startAt) <= Date.now() + 30 * 864e5);
   if (offR.length) needs.push(`<span data-list="offroster">${offR.length} booking${offR.length === 1 ? "" : "s"} with someone not on the roster</span>`);
-  const unm = D.dispos.filter(x => !x.matched).length; if (unm) needs.push(`<span data-list="dispo-unmatched">${unm} dispo${unm === 1 ? "" : "s"} that match no booking</span>`);
+  const unm = D.dispos.filter(x => x.noBooking === "not-in-ghl").length; if (unm) needs.push(`<span data-list="dispo-notinghl">${unm} dispo${unm === 1 ? "" : "s"} for someone not in GHL (check the email)</span>`);
   const tab = (id, label, extra) => `<button role="tab" data-tab="${id}" aria-selected="${S.tab === id}">${label}${extra || ""}</button>`;
   const lensNote = `<div class="muted small" style="margin:-2px 0 8px">Show rate, close rate, $ per show and cash per call use only calls since Oct 15, when the Dispo form started recording every result.</div>`;
   const trustedDelta = (a, b, n) => n ? delta(a, b, v => pct(v, 1)) : "";
@@ -235,11 +240,12 @@ function render(){
   </div>
 
   <div class="sec"><div class="sec-h"><h2>Cash collected</h2><span class="tag">${esc(r.label)}</span></div>
-  <div class="grid g4">
+  <div class="grid g5">
     ${tile("Total cash collected", money(m.cash), m.pay.length, delta(m.cash, pm && pm.cash, money), "pay-all")}
     ${tile("New deals", money(m.first.reduce((s,p)=>s+p.net,0)), m.first.length, `paid in full ${money(m.firstWon.reduce((s,p)=>s+p.net,0))} · plan starts ${money(m.firstDep.reduce((s,p)=>s+p.net,0))}`, "pay-first")}
     ${tile("Installments", money(m.inst.reduce((s,p)=>s+p.net,0)), m.inst.length, "payments on earlier deals", "pay-inst")}
-    ${tile("Still to collect on plans", money(D.deals.filter(d => d.remaining > 0).reduce((s,d)=>s+d.remaining,0)), D.deals.filter(d => d.remaining > 0).length, "plans with a known balance", "deals-open")}
+    ${tile("Still to collect on plans", money(D.deals.filter(d => d.balanceState === "current").reduce((s,d)=>s+d.remaining,0)), D.deals.filter(d => d.balanceState === "current").length, "plans paying on schedule" + (D.deals.some(d => d.balanceState === "replaced") ? ` · ${D.deals.filter(d => d.balanceState === "replaced").length} old plans replaced by a newer one not counted` : ""), "deals-open")}
+    ${tile("Behind on payments", money(D.deals.filter(d => d.balanceState === "behind").reduce((s,d)=>s+d.remaining,0)), D.deals.filter(d => d.balanceState === "behind").length, "plans with a balance and no payment for over a month", "deals-behind")}
   </div></div>
 
   <div class="sec grid g2">
@@ -258,7 +264,7 @@ function render(){
       </div>
       <details style="margin-top:10px"><summary class="small muted" style="font-weight:500">How these add up</summary><div class="recon" style="margin-top:6px">
         ${recon(m.B.length, [["cancelled", m.cancelled.length], ["upcoming", m.upcoming.length], ["rescheduled", m.resched.length], ["showed", m.showed.length], ["no-show", m.noshow.length], ["owed", m.owed.length], ["unknown", m.unknown.length]])}
-        <div class="muted">Won = an SCA deal started on Whop within 30 days of the call. Dispo says won but no Whop money: <span style="cursor:pointer;color:var(--accent)" data-list="b-reported">${m.B.filter(b => b.reportedNotBanked).length}</span>.</div></div></details>
+        <div class="muted">Won = an SCA deal started on Whop within 30 days of the call. Dispo says won but no Whop money: <span style="cursor:pointer;color:var(--accent)" data-list="b-reported">${m.B.filter(b => b.reportedNotBanked).length}</span>. Dispo forms for calls that were never on the calendar (follow-ups set up by hand), all-time, not in these counts: <span style="cursor:pointer;color:var(--accent)" data-list="dispo-offcal">${D.dispos.filter(x => x.noBooking === "off-calendar").length}</span>.</div></div></details>
     </div>
     <div style="display:flex;flex-direction:column;gap:12px">
       ${tile("Revenue sold", money(m.revenueWon), m.won.length, delta(m.revenueWon, pm && pm.revenueWon, money), "b-won", "sm")}
@@ -267,8 +273,9 @@ function render(){
   </div>
 
   <div class="sec"><div class="sec-h"><h2>Rates</h2></div>${lensNote}
-  <div class="grid g4">
+  <div class="grid g3">
     ${rate("Show rate", m.showRate, `${m.T.showed} of ${m.T.happened} calls`, trustedDelta(m.showRate, pm && pm.showRate, pm && pm.T.happened))}
+    ${rate("Qualified show rate", m.qShowRate, `${m.tqShowed} of ${m.tqN} calls with a Qualified application`, trustedDelta(m.qShowRate, pm && pm.qShowRate, pm && pm.tqN))}
     ${rate("Close rate", m.closeRate, `${m.T.won} of ${m.T.showed} shows`, trustedDelta(m.closeRate, pm && pm.closeRate, pm && pm.T.showed))}
     ${rate("Close ÷ booked", m.closeBooked, `${m.won.length} of ${m.B.length} booked`, delta(m.closeBooked, pm && pm.closeBooked, v => pct(v,1)))}
     ${rate("Cancel rate", m.cancelRate, `${m.cancelled.length} of ${m.B.length} booked · rescheduled calls not counted`, delta(m.cancelRate, pm && pm.cancelRate, v => pct(v,1)))}
@@ -276,6 +283,13 @@ function render(){
     ${rate("AOV", m.aov, "cash ÷ deals won", delta(m.aov, pm && pm.aov, money), money)}
     ${rate("$ per show", m.dps, `revenue ÷ ${m.T.showed} shows`, "", money)}
     ${rate("Cash per call", m.cashPerCall, `cash ÷ ${m.T.showed} shows`, "", money)}
+  </div></div>
+
+  <div class="sec"><div class="sec-h"><h2>Cancelled calls: followed up?</h2><span class="note">cancelled and not rebooked, since 10/15 · contacted = someone on the team called, texted, emailed or DMed her after she cancelled (automated messages do not count)</span></div>
+  <div class="grid g3">
+    ${tile("Contacted after cancelling", num(m.cancelYes.length), m.cancelYes.length, pct(m.cancelYes.length, m.cancelChecked.length) + " of cancelled", "b-cancel-yes", "sm")}
+    ${tile("Not contacted", num(m.cancelNo.length), m.cancelNo.length, pct(m.cancelNo.length, m.cancelChecked.length) + " of cancelled · open the list to follow up", "b-cancel-no", "sm")}
+    ${rate("Time to first contact", m.touchMedianH, "median, cancel to first call / text / email", "", v => v < 1 ? Math.round(v * 60) + " min" : v < 48 ? v.toFixed(1) + " h" : (v / 24).toFixed(1) + " days")}
   </div></div>
 
   <div class="sec card"><div class="sec-h"><h2>Outcomes</h2><span class="note">${m.happened} calls that happened · click a segment</span></div>
@@ -467,7 +481,9 @@ function listFor(key){
   const ghl = pid => P[pid] && P[pid].contactId && CFG.GHL_LOC ? `https://app.gohighlevel.com/v2/location/${CFG.GHL_LOC}/contacts/detail/${P[pid].contactId}` : "";
   const bRow = b => ({ name: name(b.pid), when: fmtDT(b.startAt), booked: fmtDT(b.bookedAt), calendar: b.cal, closer: b.closer, outcome: b.outcome + (b.rebookedFor ? " · rebooked for " + fmtDT(b.rebookedFor) : "") + (b.showedBy === "whop" ? " (proven by Whop)" : "") + (b.dispoOutcome ? " · " + b.dispoOutcome : ""), qualified: b.qualified ? "yes" : "", won: b.won ? (b.dealDeposit ? "plan " : "PIF ") + money(b.dealPaid) : (b.reportedNotBanked ? "reported, not banked" : ""), link: ghl(b.pid) });
   const pRow = p => ({ name: p.name || name(p.pid), when: fmtDT(p.at), amount: money(p.net), kind: p.kind + (p.deposit ? " (plan)" : ""), product: p.productName, method: p.method || "", link: ghl(p.pid) });
-  const dRow = d => ({ name: d.name || name(d.pid), started: fmtDT(d.anchorAt), paid: money(d.paid), contract: d.contract != null ? money(d.contract) : "—", remaining: d.remaining != null ? money(d.remaining) : "no schedule", type: d.deposit ? "plan" : "paid in full", link: ghl(d.pid) });
+  const dRow = d => ({ name: d.name || name(d.pid), started: fmtDT(d.anchorAt), lastPayment: fmtDT(d.lastAt), paid: money(d.paid), contract: d.contract != null ? money(d.contract) : "—", remaining: d.remaining != null ? money(d.remaining) : "no schedule", type: d.deposit ? "plan" : "paid in full", balance: d.balanceState || "", link: ghl(d.pid) });
+  const who = id => (D.config.users && D.config.users[id]) || "a team member";
+  const cRow = b => ({ name: name(b.pid), call: fmtDT(b.startAt), cancelled: b.cancelledAt ? fmtDT(b.cancelledAt) : "", closer: b.closer, firstContact: b.touch ? fmtDT(b.touch.t) + " · " + b.touch.type.replace(/^custom_provider_/, "").replace(/_/g, " ") + " by " + who(b.touch.user) : "none", link: ghl(b.pid) });
   const [k, arg] = key.split("|");
   const B = m.B;
   const byO = o => B.filter(b => b.outcome === o);
@@ -476,7 +492,8 @@ function listFor(key){
     "b-upcoming": ["Upcoming", byO("upcoming"), bRow], "b-cancelled": ["Cancelled (not rebooked)", byO("cancelled"), bRow], "b-rescheduled": ["Rescheduled (cancelled, then booked again)", byO("rescheduled"), bRow], "b-noshow": ["No-show", byO("noshow"), bRow], "b-owed": ["Owed: held, no dispo filed", byO("owed"), bRow],
     "b-unknown": ["Unknown (before the Dispo form)", byO("unknown"), bRow], "b-reported": ["Reported won on the dispo form, no Whop money", B.filter(b => b.reportedNotBanked), bRow],
     "pay-all": ["SCA payments in the period", m.pay, pRow], "pay-first": ["First payments (new deals)", m.first, pRow], "pay-inst": ["Installments on earlier deals", m.inst, pRow],
-    "deals-open": ["Plans with money still to collect", D.deals.filter(d => d.remaining > 0), dRow], "deals-pif": ["Paid in full, all-time", D.deals.filter(d => !d.deposit), dRow], "deals-plan": ["Payment plans started, all-time", D.deals.filter(d => d.deposit), dRow],
+    "deals-open": ["Plans paying on schedule, with money still to collect", D.deals.filter(d => d.balanceState === "current"), dRow], "deals-behind": ["Plans behind: a balance and no payment for over a month", D.deals.filter(d => d.balanceState === "behind"), dRow],
+    "b-cancel-yes": ["Cancelled, then contacted by the team", m.cancelYes, cRow], "b-cancel-no": ["Cancelled, not contacted since", m.cancelNo, cRow], "deals-pif": ["Paid in full, all-time", D.deals.filter(d => !d.deposit), dRow], "deals-plan": ["Payment plans started, all-time", D.deals.filter(d => d.deposit), dRow],
   };
   if (map[k]) return [map[k][0], map[k][1].map(map[k][2])];
   if (k.startsWith("o-")) { const o = k.slice(2); const held = B.filter(b => ["showed","noshow","owed"].includes(b.outcome) && outcomeClass(b) === o); return ["Outcome: " + (OUT.find(x => x[0] === o) || [o,o])[1], held.map(bRow)]; }
@@ -491,7 +508,9 @@ function listFor(key){
     if (arg.includes(">")) { const [a1, b1] = arg.split(">"); const fa = SK_TEST[a1], fb = SK_TEST[b1]; return [nm(a1) + " → " + nm(b1), P2.filter(p => fa(p) && fb(p)).map(row)]; }
     return [nm(arg), P2.filter(SK_TEST[arg]).map(row)]; }
   if (k === "offroster") { const L = D.bookings.filter(b => !b.onRoster && b.outcome !== "cancelled" && Date.parse(b.startAt) >= Date.now() - 7 * 864e5 && Date.parse(b.startAt) <= Date.now() + 30 * 864e5); return ["Bookings with someone not on the roster", L.map(bRow)]; }
-  if (k === "dispo-unmatched") return ["Dispos that match no booking", D.dispos.filter(x => !x.matched).map(x => ({ name: x.prospect, call: x.date, closer: x.closer, outcome: x.outcome, link: "" }))];
+  const xRow = x => ({ name: x.prospect, filed: fmtDT(x.submitted), closer: x.closer, outcome: x.outcome, link: ghl(x.pid) });
+  if (k === "dispo-notinghl") return ["Dispos for someone not in GHL: fix the email or phone on the form", D.dispos.filter(x => x.noBooking === "not-in-ghl").map(xRow)];
+  if (k === "dispo-offcal") return ["Dispos for calls never on the calendar (follow-ups set up by hand)", D.dispos.filter(x => x.noBooking === "off-calendar").map(xRow)];
   if (k.startsWith("s-")) { const P2 = funnelPeople(r), parts = k.split("-"); const test = [p => true, p => p.attended, p => p.applied, p => p.qualified, p => p.booked, p => p.showed, p => p.won];
     const names = ["Registered", "Watched live", "Applied", "Can invest", "Booked a call", "Showed", "Closed"];
     const darkTo = (p, n) => { for (let i = 1; i <= n; i++) if (!test[i](p)) return false; return true; };
@@ -519,7 +538,11 @@ const HOWTO = `<dl>
 <dt>Period</dt><dd>Booked = calls booked in the period, and showed / won follow those bookings wherever the call lands. Cash = payments that landed in the period, whoever they came from. Picking a webinar replaces the period with that night's cohort.</dd>
 <dt>Won</dt><dd>The person started an SCA deal on Whop between booking and 30 days after the call. A dispo "Closed - Won" with no Whop money is listed as "reported, not banked" and does not count.</dd>
 <dt>Cancelled vs Rescheduled</dt><dd>Rescheduled = a cancelled call where the same person booked again afterwards, or the dispo form said "Rescheduled". It is left out of cancel rate. Cancelled = cancelled and never rebooked. A new time set on the same GHL appointment is not a cancel and is not visible to the board.</dd>
-<dt>Owed vs Unknown</dt><dd>Owed = a call since 10/15 that happened with no status and no dispo form. Unknown = the same before 10/15, when nobody marked calls; that history is shown, not judged.</dd>
+<dt>Owed vs Unknown</dt><dd>Owed = a call since 10/15 that happened with no dispo form. Unknown = the same before 10/15, when nobody marked calls; that history is shown, not judged.</dd>
+<dt>Dispo form wins</dt><dd>When a dispo form is filed for a call, its outcome is what the board shows, even if the GHL appointment status says something else. A form is matched to the call by appointment id, else by the person: the call on the form's date, a call up to 45 days before it was filed (late forms), or an appointment moved forward after the call. A form filed for a call that already has one is a follow-up that was never on the calendar: listed, not counted.</dd>
+<dt>Qualified show rate</dt><dd>Show rate for calls where the person answered the application as Qualified (can invest), since 10/15.</dd>
+<dt>Cancelled calls: followed up?</dt><dd>Contacted = after the cancel, someone on the team called (answered or not), texted, emailed or DMed her from GHL or SendBlue. Workflow, campaign and bulk messages do not count. Cancel time = when the appointment was last changed in GHL.</dd>
+<dt>Money</dt><dd>All cash comes from Whop. Still to collect = the balance on payment plans that are paying on schedule (the dispo form's deal value when there is one, else the Whop plan schedule). Behind = plans with a balance and no payment for one billing period plus 10 days. Old plans the same person replaced with a newer one are left out.</dd>
 <dt>Click anything</dt><dd>Every tile, bar, segment and scorecard number opens the list of people behind it, with GHL links and a CSV button. If a number looks wrong, open its list.</dd>
 <dt>Refresh</dt><dd>Data refreshes itself every 5 minutes. "Refresh data" pulls right now. Zoom reports exist only after a stream ends.</dd>
 </dl>`;
