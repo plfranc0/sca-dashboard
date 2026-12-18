@@ -479,7 +479,7 @@ function listFor(key){
   const B = m.B;
   const byO = o => B.filter(b => b.outcome === o);
   const map = {
-    "b-all": ["Booked", B, bRow], "b-showed": ["Showed", byO("showed"), bRow], "b-won": ["Won (banked)", B.filter(b => b.won), bRow], "b-qualified": ["Qualified booked", m.qualified, bRow], "b-qshows": ["Qualified calls that showed, since 10/15 (won column = closed)", m.tqShows, bRow],
+    "b-all": ["Booked", B, bRow], "b-showed": ["Showed", byO("showed"), bRow], "b-won": ["Won (banked)", B.filter(b => b.won), bRow], "b-qualified": ["Qualified booked", m.qualified, bRow], "b-qshows": ["Qualified calls that showed in this period (won column = closed on Whop)", m.tqShows, bRow],
     "b-upcoming": ["Upcoming", byO("upcoming"), bRow], "b-cancelled": ["Cancelled (not rebooked)", byO("cancelled"), bRow], "b-rescheduled": ["Rescheduled (cancelled, then booked again)", byO("rescheduled"), bRow], "b-noshow": ["No-show", byO("noshow"), bRow], "b-owed": ["Owed: held, no dispo filed", byO("owed"), bRow],
     "b-unknown": ["Unknown (before the Dispo form)", byO("unknown"), bRow], "b-reported": ["Reported won on the dispo form, no Whop money", B.filter(b => b.reportedNotBanked), bRow],
     "pay-all": ["SCA payments in the period", m.pay, pRow], "pay-first": ["First payments (new deals)", m.first, pRow], "pay-inst": ["Installments on earlier deals", m.inst, pRow],
