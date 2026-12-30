@@ -174,7 +174,7 @@ function metrics(r){
   const cashOnWon = dealsWon.reduce((s,d) => s + d.paid, 0), revenueWon = dealsWon.reduce((s,d) => s + (d.contract != null ? d.contract : d.paid), 0);
   // Rates that divide by shows use only calls on or after the Dispo form go-live, where every result is recorded.
   // Before it, a call only counts as a show when Whop proves a sale, which would inflate close rate.
-  const T = trustedStats(B);
+  const T = trustedStats(B), BD = B.filter(b => b.trusted && b.outcome !== "upcoming").length;
   // 2026-12-18 (JJ): qualified show rate = the same show rate, only calls whose person answered the Typeform as Qualified.
   const tq = B.filter(b => b.trusted && b.qualified && ["showed","noshow","owed"].includes(b.outcome)), tqShowed = tq.filter(b => b.outcome === "showed").length;
   // 2026-12-18 (Patrick): qualified close rate = the same close rate, only shows whose person answered the Typeform as Qualified.
@@ -186,7 +186,9 @@ function metrics(r){
     firstWon: first.filter(p => !p.deposit), firstDep: first.filter(p => p.deposit), dealsWon, cashOnWon, revenueWon, T,
     showRate: T.happened ? T.showed / T.happened : null, closeRate: T.showed ? T.won / T.showed : null,
     cancelRate: B.length ? cancelled.length / B.length : null, reschedRate: B.length ? resched.length / B.length : null,
-    cashPerCall: T.showed ? T.cash / T.showed : null };
+    cashPerCall: T.showed ? T.cash / T.showed : null,
+    // 2026-12-30 (Patrick, Jeremy AI's review): the same two numbers over every booked call, cancelled and rescheduled included. Calls still ahead are left out.
+    bookedDue: BD, cashPerBooked: BD ? T.cash / BD : null };
 }
 
 function trustedStats(B){
@@ -264,12 +266,13 @@ function render(){
     <div style="display:flex;flex-direction:column;gap:12px">
       ${tile("Revenue sold", money(m.revenueWon), m.won.length, "full value of the deals won<br>" + delta(m.revenueWon, pm && pm.revenueWon, money), "b-won", "sm")}
       ${rate("Cash per show", m.cashPerCall, `cash so far on won deals ÷ ${m.T.showed} shows`, trustedDelta2(m.cashPerCall, pm && pm.cashPerCall, pm && pm.T.showed), money)}
+      ${rate("Cash per booked call", m.cashPerBooked, `same cash ÷ all ${m.bookedDue} booked calls, cancelled included`, trustedDelta2(m.cashPerBooked, pm && pm.cashPerBooked, pm && pm.bookedDue), money)}
     </div>
   </div>
 
   <div class="sec"><div class="sec-h"><h2>Rates</h2></div>${lensNote}
   <div class="grid g3">
-    ${rate("Show rate", m.showRate, `${m.T.showed} of ${m.T.happened} calls`, trustedDelta(m.showRate, pm && pm.showRate, pm && pm.T.happened))}
+    ${rate("Show rate", m.showRate, `${m.T.showed} of ${m.T.happened} calls, cancelled left out<br><b>${pct(m.T.showed, m.bookedDue)}</b> of all ${m.bookedDue} booked calls showed`, trustedDelta(m.showRate, pm && pm.showRate, pm && pm.T.happened))}
     ${rate("Qualified show rate", m.qShowRate, `${m.tqShowed} of ${m.tqN} calls with a Qualified application`, trustedDelta(m.qShowRate, pm && pm.qShowRate, pm && pm.tqN))}
     ${rate("Cancel rate", m.cancelRate, `${m.cancelled.length} of ${m.B.length} calls · rescheduled not counted`, delta(m.cancelRate, pm && pm.cancelRate, v => pct(v,1), true))}
     ${rate("Close rate", m.closeRate, `${m.T.won} of ${m.T.showed} shows`, trustedDelta(m.closeRate, pm && pm.closeRate, pm && pm.T.showed))}
@@ -581,7 +584,8 @@ const HOWTO = `<dl>
 <dt>Period</dt><dd>Calls count on the day of the call. Cash counts on the day it was paid. Refunds count on the day they were sent back. Picking a webinar shows the calls booked in the 7 days after it.</dd>
 <dt>Won</dt><dd>She paid for the Academy on Whop or Commas within 30 days of the call. A deposit or first plan payment counts. A deal that is refunded later still counts as won, and the refund shows on its own. Two calls with one sale = one win.</dd>
 <dt>Paid with another email</dt><dd>If the call is marked Closed and the payment came from a different email, the board links them by a near-same email or by name. Every link is listed under Data checks.</dd>
-<dt>Show rate</dt><dd>Showed ÷ calls due to happen (cancelled and rescheduled calls are left out). A call with no form yet counts as not showed until the form is filed. Since 10/15.</dd>
+<dt>Show rate</dt><dd>Showed ÷ calls due to happen (cancelled and rescheduled calls are left out). A call with no form yet counts as not showed until the form is filed. Since 10/15. The second line divides by every booked call, cancelled and rescheduled included.</dd>
+<dt>Cash per show and per booked call</dt><dd>Cash paid so far on the deals won from these calls, divided by the calls that showed, or by every booked call. Payments on older deals are not in it. Since 10/15.</dd>
 <dt>Close rate</dt><dd>Won ÷ showed. Since 10/15.</dd>
 <dt>Qualified show rate and close rate</dt><dd>The same two rates, only for people who answered the application as Qualified (can invest).</dd>
 <dt>Cancelled vs Rescheduled</dt><dd>Rescheduled = she cancelled and booked again within 30 days, or the form says Rescheduled. Cancelled = never rebooked. A new time set on the same HighLevel appointment is not visible to the board.</dd>
