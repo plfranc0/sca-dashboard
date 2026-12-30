@@ -49,6 +49,7 @@ select,input{font-family:var(--ui);font-size:13px;color:var(--ink);background:va
 .g4{grid-template-columns:repeat(4,1fr)} .g5{grid-template-columns:repeat(5,1fr)} .g3{grid-template-columns:repeat(3,1fr)} .g6{grid-template-columns:repeat(6,1fr)} .g2{grid-template-columns:2fr 1fr}
 @media (max-width:1000px){.g4,.g5,.g6{grid-template-columns:repeat(2,1fr)} .g3,.g2{grid-template-columns:1fr}}
 @media (max-width:560px){.g4,.g5,.g6{grid-template-columns:1fr}}
+@media (max-width:760px){[data-pane] .card:has(table),[data-pane] .grid>div:has(table){overflow-x:auto;max-width:100%} .grid>*{min-width:0}}
 .card{background:var(--surface);border:1px solid var(--hair);border-radius:10px;padding:14px 16px;box-shadow:var(--shadow)}
 .tile{cursor:pointer;position:relative} .tile:hover{border-color:var(--accent)}
 .tile .k{font-size:10.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);display:flex;justify-content:space-between;gap:6px}
@@ -114,7 +115,7 @@ const CFG = {
   GHL_LOC: "",   /* filled from the API (config.loc) */
 };
 /* ======================= STATE ======================= */
-const S = { D:null, token:sessionStorage.getItem("dash_token") || "", period:"30", from:null, to:null, cohort:"all", cal:"all", fetched:null, tab:(()=>{ try { return localStorage.getItem("dash_tab") || "sales"; } catch(e){ return "sales"; } })() };
+const S = { D:null, token:sessionStorage.getItem("dash_token") || "", period:"30", from:null, to:null, cohort:"all", cal:"all", fetched:null, tab:(()=>{ try { const t = localStorage.getItem("dash_tab"); return ["sales","closers","setters","webinars","payments","checks"].includes(t) ? t : "sales"; } catch(e){ return "sales"; } })() };
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const money = n => (n < 0 ? "-$" : "$") + Math.round(Math.abs(n || 0)).toLocaleString("en-US");
@@ -154,9 +155,8 @@ function range(){
 }
 const inR = (iso, r) => { const t = typeof iso === "number" ? iso : Date.parse(iso); return t >= r.from && t < r.to; };
 function calOk(b){ return S.cal === "all" ? true : b.kind === "main"; }
-/* bookings in the period: booked within the range (booking lens, same as JJ's example: "cohort = people who booked a call in this period") */
-function bookingsIn(r){ return S.D.bookings.filter(b => calOk(b) && (r.cohort ? b.cohort === r.cohort : inR(b.bookedAt, r))); }
-function heldIn(r){ return bookingsIn(r).filter(b => b.held || b.outcome === "owed"); }
+/* Calls in the period, by the day of the call (2026-12-30, Patrick; was the day it was booked). A webinar filter keeps that webinar's bookings. */
+function bookingsIn(r){ return S.D.bookings.filter(b => calOk(b) && (r.cohort ? b.cohort === r.cohort : inR(b.startAt, { from:r.from, to:Math.min(r.to, Date.now()) }))); }
 function scaPaidIn(r){ return S.D.payments.filter(p => p.sca && p.status === "paid" && inR(p.t, r)); }
 
 /* ======================= METRICS ======================= */
@@ -165,8 +165,11 @@ function metrics(r){
   const showed = by("showed"), noshow = by("noshow"), owed = by("owed"), cancelled = by("cancelled"), upcoming = by("upcoming"), resched = by("rescheduled"), unknown = by("unknown");
   const won = B.filter(b => b.won), qualified = B.filter(b => b.qualified && b.outcome !== "cancelled" && b.outcome !== "rescheduled");
   const happened = showed.length + noshow.length + owed.length;
-  const pay = scaPaidIn(r), cash = pay.reduce((s,p) => s + p.net, 0);
-  const first = pay.filter(p => p.kind === "first"), inst = pay.filter(p => p.kind === "installment");
+  // Money in counts on the day it was paid, refunds on the day they were sent back, so an old month never changes after the fact.
+  const pay = scaPaidIn(r), refunds = S.D.payments.filter(p => p.sca && p.status === "paid" && p.refunded > 0 && inR(p.refundedT, r));
+  const cashIn = pay.reduce((s,p) => s + p.amount, 0), refunded = refunds.reduce((s,p) => s + p.refunded, 0), cash = cashIn - refunded;
+  const first = pay.filter(p => p.kind === "first"), inst = pay.filter(p => p.kind === "installment"), settled = pay.filter(p => p.kind === "settlement");
+  const booked = S.D.bookings.filter(b => calOk(b) && (r.cohort ? b.cohort === r.cohort : inR(b.bookedAt, r)));
   const dealIds = new Set(won.map(b => b.dealId)); const dealsWon = S.D.deals.filter(d => dealIds.has(d.id));
   const cashOnWon = dealsWon.reduce((s,d) => s + d.paid, 0), revenueWon = dealsWon.reduce((s,d) => s + (d.contract != null ? d.contract : d.paid), 0);
   // Rates that divide by shows use only calls on or after the Dispo form go-live, where every result is recorded.
@@ -179,12 +182,11 @@ function metrics(r){
   // 2026-12-18 (JJ): cancelled calls since the Dispo form, split by whether a person on the team reached out after the cancel.
   const cancelChecked = cancelled.filter(b => b.touchChecked), cancelYes = cancelChecked.filter(b => b.touch), cancelNo = cancelChecked.filter(b => !b.touch);
   const touchH = cancelYes.map(b => (b.touch.t - Date.parse(b.cancelledAt)) / 3600e3).sort((x, y) => x - y), touchMedianH = touchH.length ? touchH[Math.floor(touchH.length / 2)] : null;
-  return { tqN: tq.length, tqShowed, qShowRate: tq.length ? tqShowed / tq.length : null, tqShows, tqWon, qCloseRate: tqShows.length ? tqWon / tqShows.length : null, cancelChecked, cancelYes, cancelNo, touchMedianH, B, showed, noshow, owed, cancelled, upcoming, resched, unknown, won, qualified, happened, pay, cash, first, inst,
+  return { tqN: tq.length, tqShowed, qShowRate: tq.length ? tqShowed / tq.length : null, tqShows, tqWon, qCloseRate: tqShows.length ? tqWon / tqShows.length : null, cancelChecked, cancelYes, cancelNo, touchMedianH, B, showed, noshow, owed, cancelled, upcoming, resched, unknown, won, qualified, happened, pay, cash, cashIn, refunds, refunded, settled, booked, first, inst,
     firstWon: first.filter(p => !p.deposit), firstDep: first.filter(p => p.deposit), dealsWon, cashOnWon, revenueWon, T,
     showRate: T.happened ? T.showed / T.happened : null, closeRate: T.showed ? T.won / T.showed : null,
-    closeBooked: B.length ? won.length / B.length : null, aov: won.length ? cashOnWon / won.length : null,
     cancelRate: B.length ? cancelled.length / B.length : null, reschedRate: B.length ? resched.length / B.length : null,
-    dps: T.showed ? T.revenue / T.showed : null, cashPerCall: T.showed ? T.cash / T.showed : null };
+    cashPerCall: T.showed ? T.cash / T.showed : null };
 }
 
 function trustedStats(B){
@@ -197,19 +199,21 @@ function render(){
   const D = S.D; if (!D) return;
   const r = range(), m = metrics(r), pm = r.prior ? metrics(r.prior) : null;
   const delta = (a, b, fmt, invert) => { if (pm == null || b == null || a == null) return ""; const d = b ? (a - b) / Math.abs(b) : (a ? 1 : 0); const cls = Math.abs(d) < .005 ? "flat" : ((d > 0) !== !!invert ? "up" : "dn"); return `<span class="delta ${cls}">${d > 0 ? "▲" : d < 0 ? "▼" : "•"} ${Math.abs(100 * d).toFixed(0)}%</span><span class="muted">vs ${fmt(b)}</span>`; };
-  const srcPills = Object.entries(D.sources).map(([k,v]) => `<span class="pill"><i class="dot ${v.ok ? "" : "bad"}"></i>${k} ${v.ok ? ago(v.asOf) : "failed"}</span>`).join("");
+  const srcPills = Object.entries(D.sources).map(([k,v]) => `<span class="pill"><i class="dot ${v.ok ? "" : v.kept ? "warn" : "bad"}"></i>${k} ${v.ok || v.kept ? ago(v.asOf) : "failed"}</span>`).join("");
   const fails = D.checks.filter(c => !c.ok && c.level !== "warn"), warns = D.checks.filter(c => !c.ok && c.level === "warn");
   const cohortOpts = D.cohorts.filter(c => c.zoom && c.date >= TRACKED_FROM).slice().reverse().map(c => `<option value="${c.date}" ${S.cohort === c.date ? "selected" : ""}>${fmtD(c.start)}${c.zoom ? "" : " (no Zoom)"}</option>`).join("");
   const recon = (lhs, parts) => { const sum = parts.reduce((s,p) => s + p[1], 0); return `<div><span class="${sum === lhs ? "ok" : "bad"}">${sum === lhs ? "✓" : "✗"}</span> ${parts.map(p => `${p[0]} ${p[1]}`).join(" + ")} = ${sum}${sum === lhs ? "" : " ≠ " + lhs}</div>`; };
 
   const needs = [];
-  const owedN = m.owed.length; if (owedN) needs.push(`<span data-list="b-owed">${owedN} held call${owedN === 1 ? "" : "s"} with no dispo</span>`);
+  const owedN = m.owed.length; if (owedN) needs.push(`<span data-list="b-owed">${owedN} call${owedN === 1 ? "" : "s"} in this period with no form</span>`);
   const offR = D.bookings.filter(b => !b.onRoster && b.outcome !== "cancelled" && Date.parse(b.startAt) >= Date.now() - 7 * 864e5 && Date.parse(b.startAt) <= Date.now() + 30 * 864e5);
   if (offR.length) needs.push(`<span data-list="offroster">${offR.length} booking${offR.length === 1 ? "" : "s"} with someone not on the roster</span>`);
+  const bill = D.deals.filter(d => d.stillBilling); if (bill.length) needs.push(`<span data-list="deals-stillbilling">${bill.length} student${bill.length === 1 ? "" : "s"} settled, but the old plan is still open on Whop</span>`);
   const unm = D.dispos.filter(x => x.noBooking === "not-in-ghl").length; if (unm) needs.push(`<span data-list="dispo-notinghl">${unm} dispo${unm === 1 ? "" : "s"} for someone not in GHL (check the email)</span>`);
   const tab = (id, label, extra) => `<button role="tab" data-tab="${id}" aria-selected="${S.tab === id}">${label}${extra || ""}</button>`;
-  const lensNote = `<div class="muted small" style="margin:-2px 0 8px">Show rate, close rate, $ per show and cash per call use only calls since Oct 15, when the Dispo form started recording every result.</div>`;
-  const trustedDelta = (a, b, n) => n ? delta(a, b, v => pct(v, 1)) : "";
+  const lensNote = `<div class="muted small" style="margin:-2px 0 8px">These rates use only calls since Oct 15, when the Dispo form started. A call with no form yet counts as not showed until the form is filed.</div>`;
+  const trustedDelta = (a, b, n) => n ? delta(a, b, v => pct(v, 1)) : "", trustedDelta2 = (a, b, n) => n ? delta(a, b, money) : "";
+  const byBal = k => D.deals.filter(d => d.balanceState === k), sumRem = k => byBal(k).reduce((s,d) => s + d.remaining, 0);
 
   $("#app").innerHTML = `
   <div class="topbar">
@@ -226,39 +230,40 @@ function render(){
   ${fails.length ? `<div class="banner crit"><b>Something is broken. These numbers are not trusted until it clears.</b><ul>${fails.map(c => `<li>${esc(c.msg)}</li>`).join("")}</ul></div>` : ""}
   ${needs.length ? `<div class="needs"><b>Needs a human:</b>${needs.join(" · ")}</div>` : ""}
   <div id="howtoBox" class="card howto" hidden>${HOWTO}</div>
-  <div class="tabs" role="tablist">${tab("sales","Sales")}${tab("webinars","Webinars")}${tab("texts","Text messages")}${tab("checks","Data checks")}</div>
+  <div class="tabs" role="tablist">${tab("sales","Overview")}${tab("closers","Closers")}${tab("setters","Setters")}${tab("webinars","Webinars")}${tab("payments","Payments")}${tab("checks","Data checks")}</div>
 
   <div data-pane="sales" ${S.tab === "sales" ? "" : "hidden"}>
-  <div class="sec"><div class="sec-h"><h2>Cash collected</h2><span class="tag">${esc(r.label)}</span></div>
+  <div class="sec"><div class="sec-h"><h2>Cash collected</h2><span class="tag">${esc(r.label)}</span><span class="note">Whop + Commas, after refunds</span></div>
   <div class="grid g5">
-    ${tile("Total cash collected", money(m.cash), m.pay.length, delta(m.cash, pm && pm.cash, money), "pay-all")}
-    ${tile("New deals", money(m.first.reduce((s,p)=>s+p.net,0)), m.first.length, `paid in full ${money(m.firstWon.reduce((s,p)=>s+p.net,0))} · plan starts ${money(m.firstDep.reduce((s,p)=>s+p.net,0))}`, "pay-first")}
-    ${tile("Installments", money(m.inst.reduce((s,p)=>s+p.net,0)), m.inst.length, "payments on earlier deals", "pay-inst")}
-    ${tile("Still to collect on plans", money(D.deals.filter(d => d.balanceState === "current").reduce((s,d)=>s+d.remaining,0)), D.deals.filter(d => d.balanceState === "current").length, "plans paying on schedule" + (D.deals.some(d => d.balanceState === "replaced") ? ` · ${D.deals.filter(d => d.balanceState === "replaced").length} old plans replaced by a newer one not counted` : ""), "deals-open")}
-    ${tile("Behind on payments", money(D.deals.filter(d => d.balanceState === "behind").reduce((s,d)=>s+d.remaining,0)), D.deals.filter(d => d.balanceState === "behind").length, "plans with a balance and no payment for over a month", "deals-behind")}
+    ${tile("Cash collected", money(m.cash), m.pay.length, delta(m.cash, pm && pm.cash, money), "pay-all")}
+    ${tile("New deals", money(m.first.reduce((s,p)=>s+p.amount,0)), m.first.length, `paid in full ${money(m.firstWon.reduce((s,p)=>s+p.amount,0))} · plan starts ${money(m.firstDep.reduce((s,p)=>s+p.amount,0))}`, "pay-first")}
+    ${tile("Installments", money([...m.inst, ...m.settled].reduce((s,p)=>s+p.amount,0)), m.inst.length + m.settled.length, "payments on earlier deals" + (m.settled.length ? ` · ${money(m.settled.reduce((s,p)=>s+p.amount,0))} from overdue links` : ""), "pay-inst")}
+    ${tile("Refunds", money(-m.refunded), m.refunds.length, "counted on the day sent back", "pay-refunds")}
+    ${tile("Still to collect", money(sumRem("current")), byBal("current").length, `active plans · ${money(sumRem("behind"))} more is past due`, "deals-open")}
   </div></div>
 
   <div class="sec grid g2">
-    <div class="card flow"><div class="sec-h" style="margin-bottom:4px"><h2>Booked → showed → won</h2><span class="note">calls booked in the period</span></div>
-      ${flowRow("Booked", m.B.length, m.B.length, "var(--ink)", "", delta(m.B.length, pm && pm.B.length, num), "b-all")}
+    <div class="card flow"><div class="sec-h" style="margin-bottom:4px"><h2>Calls → showed → won</h2><span class="note">${r.cohort ? "calls booked from this webinar" : "by the day of the call"}</span></div>
+      ${flowRow("Calls", m.B.length, m.B.length, "var(--ink)", "", delta(m.B.length, pm && pm.B.length, num), "b-all")}
       ${flowRow("Showed", m.showed.length, m.B.length, "var(--s1)", "", delta(m.showed.length, pm && pm.showed.length, num), "b-showed")}
       ${flowRow("Won", m.won.length, m.B.length, "var(--good)", "", delta(m.won.length, pm && pm.won.length, num), "b-won")}
       <div class="states">
-        ${state("Qualified", m.qualified.length, "can invest", "b-qualified")}
-        ${state("Upcoming", m.upcoming.length, "", "b-upcoming")}
+        ${state("No-show", m.noshow.length, "", "b-noshow")}
         ${state("Cancelled", m.cancelled.length, "not rebooked", "b-cancelled")}
         ${state("Rescheduled", m.resched.length, "booked again", "b-rescheduled")}
-        ${state("No-show", m.noshow.length, "", "b-noshow")}
-        ${state("Owed", m.owed.length, "no dispo yet", "b-owed", m.owed.length ? "warnrow" : "")}
-        ${state("Unknown", m.unknown.length, "before 10/15", "b-unknown")}
+        ${state("No form yet", m.owed.length, "result unknown", "b-owed", m.owed.length ? "warnrow" : "")}
+        ${m.unknown.length ? state("Unknown", m.unknown.length, "before 10/15", "b-unknown") : ""}
+        ${state("Coming up", (r.cohort ? m.upcoming : S.D.bookings.filter(b => b.outcome === "upcoming")).length, "calls ahead", "b-upcoming")}
+        ${state("New bookings", m.booked.length, "made in the period", "b-booked")}
       </div>
       <details style="margin-top:10px"><summary class="small muted" style="font-weight:500">How these add up</summary><div class="recon" style="margin-top:6px">
-        ${recon(m.B.length, [["cancelled", m.cancelled.length], ["upcoming", m.upcoming.length], ["rescheduled", m.resched.length], ["showed", m.showed.length], ["no-show", m.noshow.length], ["owed", m.owed.length], ["unknown", m.unknown.length]])}
-        <div class="muted">Won = an SCA deal started on Whop within 30 days of the call. Dispo says won but no Whop money: <span style="cursor:pointer;color:var(--accent)" data-list="b-reported">${m.B.filter(b => b.reportedNotBanked).length}</span>. Dispo forms for calls that were never on the calendar (follow-ups set up by hand), all-time, not in these counts: <span style="cursor:pointer;color:var(--accent)" data-list="dispo-offcal">${D.dispos.filter(x => x.noBooking === "off-calendar").length}</span>.</div></div></details>
+        ${recon(m.B.length, [["showed", m.showed.length], ["no-show", m.noshow.length], ["cancelled", m.cancelled.length], ["rescheduled", m.resched.length], ["no form", m.owed.length], ["unknown", m.unknown.length], ["coming up", m.upcoming.length]])}
+        <div><span class="${Math.abs(m.first.concat(m.inst, m.settled).reduce((s,p)=>s+p.amount,0) - m.refunded - m.cash) < 1 ? "ok" : "bad"}">${Math.abs(m.first.concat(m.inst, m.settled).reduce((s,p)=>s+p.amount,0) - m.refunded - m.cash) < 1 ? "✓" : "✗"}</span> new deals + installments − refunds = cash collected ${money(m.cash)}</div>
+        <div class="muted">Won = she paid for the Academy on Whop or Commas within 30 days of the call. Marked Closed but no payment found: <span style="cursor:pointer;color:var(--accent)" data-list="b-reported">${m.B.filter(b => b.reportedNotBanked).length}</span>. Forms for calls that were never on the calendar, all-time, not in these counts: <span style="cursor:pointer;color:var(--accent)" data-list="dispo-offcal">${D.dispos.filter(x => x.noBooking === "off-calendar").length}</span>.</div></div></details>
     </div>
     <div style="display:flex;flex-direction:column;gap:12px">
-      ${tile("Revenue sold", money(m.revenueWon), m.won.length, delta(m.revenueWon, pm && pm.revenueWon, money), "b-won", "sm")}
-      ${tile("Cash on those deals", money(m.cashOnWon), m.won.length, delta(m.cashOnWon, pm && pm.cashOnWon, money), "b-won", "sm")}
+      ${tile("Revenue sold", money(m.revenueWon), m.won.length, "full value of the deals won<br>" + delta(m.revenueWon, pm && pm.revenueWon, money), "b-won", "sm")}
+      ${rate("Cash per show", m.cashPerCall, `cash so far on won deals ÷ ${m.T.showed} shows`, trustedDelta2(m.cashPerCall, pm && pm.cashPerCall, pm && pm.T.showed), money)}
     </div>
   </div>
 
@@ -266,14 +271,10 @@ function render(){
   <div class="grid g3">
     ${rate("Show rate", m.showRate, `${m.T.showed} of ${m.T.happened} calls`, trustedDelta(m.showRate, pm && pm.showRate, pm && pm.T.happened))}
     ${rate("Qualified show rate", m.qShowRate, `${m.tqShowed} of ${m.tqN} calls with a Qualified application`, trustedDelta(m.qShowRate, pm && pm.qShowRate, pm && pm.tqN))}
+    ${rate("Cancel rate", m.cancelRate, `${m.cancelled.length} of ${m.B.length} calls · rescheduled not counted`, delta(m.cancelRate, pm && pm.cancelRate, v => pct(v,1), true))}
     ${rate("Close rate", m.closeRate, `${m.T.won} of ${m.T.showed} shows`, trustedDelta(m.closeRate, pm && pm.closeRate, pm && pm.T.showed))}
     ${rate("Qualified close rate", m.qCloseRate, `${m.tqWon} of ${m.tqShows.length} shows with a Qualified application`, trustedDelta(m.qCloseRate, pm && pm.qCloseRate, pm && pm.tqShows.length), null, "b-qshows")}
-    ${rate("Close ÷ booked", m.closeBooked, `${m.won.length} of ${m.B.length} booked`, delta(m.closeBooked, pm && pm.closeBooked, v => pct(v,1)))}
-    ${rate("Cancel rate", m.cancelRate, `${m.cancelled.length} of ${m.B.length} booked · rescheduled calls not counted`, delta(m.cancelRate, pm && pm.cancelRate, v => pct(v,1)))}
-    ${rate("Reschedule rate", m.reschedRate, `${m.resched.length} of ${m.B.length} booked · cancelled, then booked again`, delta(m.reschedRate, pm && pm.reschedRate, v => pct(v,1)))}
-    ${rate("AOV", m.aov, "cash ÷ deals won", delta(m.aov, pm && pm.aov, money), money)}
-    ${rate("$ per show", m.dps, `revenue ÷ ${m.T.showed} shows`, "", money)}
-    ${rate("Cash per call", m.cashPerCall, `cash ÷ ${m.T.showed} shows`, "", money)}
+    ${rate("Reschedule rate", m.reschedRate, `${m.resched.length} of ${m.B.length} calls · cancelled, then booked again`, delta(m.reschedRate, pm && pm.reschedRate, v => pct(v,1), true))}
   </div></div>
 
   <div class="sec"><div class="sec-h"><h2>Cancelled calls: followed up?</h2><span class="note">cancelled and not rebooked, since 10/15 · contacted = someone on the team called, texted, emailed or DMed her after she cancelled (automated messages do not count)</span></div>
@@ -283,7 +284,10 @@ function render(){
     ${rate("Time to first contact", m.touchMedianH, "median, cancel to first call / text / email", "", v => v < 1 ? Math.round(v * 60) + " min" : v < 48 ? v.toFixed(1) + " h" : (v / 24).toFixed(1) + " days")}
   </div></div>
 
-  <div class="sec card"><div class="sec-h"><h2>Outcomes</h2><span class="note">${m.happened} calls that happened · click a segment</span></div>
+  </div>
+
+  <div data-pane="closers" ${S.tab === "closers" ? "" : "hidden"}>
+  <div class="sec card"><div class="sec-h"><h2>Outcomes</h2><span class="note">${m.happened} calls whose time has passed · click a segment</span></div>
     ${outcomes(m)}
   </div>
 
@@ -291,6 +295,8 @@ function render(){
     ${scorecard(m)}
   </div>
   </div>
+
+  <div data-pane="setters" ${S.tab === "setters" ? "" : "hidden"}>${setters(r)}</div>
 
   <div data-pane="webinars" ${S.tab === "webinars" ? "" : "hidden"}>
   <div class="sec card"><div class="sec-h"><h2>Funnel</h2><span class="tag">${esc(r.label)}</span><span class="note">everyone who registered, step by step · click any block or flow</span></div>
@@ -301,9 +307,17 @@ function render(){
   </div>
   </div>
 
-  <div data-pane="texts" ${S.tab === "texts" ? "" : "hidden"}>
-  <div class="sec card"><div class="sec-h"><h2>Text messages</h2><span class="note">sent from GHL in the period · replied = texted back within ${D.texts ? D.texts.replyHours : 24} h</span></div>
-    ${texts(r)}
+  <div data-pane="payments" ${S.tab === "payments" ? "" : "hidden"}>
+  <div class="sec"><div class="sec-h"><h2>Payment plans today</h2><span class="note">status comes from Whop · not tied to the period above</span></div>
+  <div class="grid g4">
+    ${tile("On time", money(sumRem("current")), byBal("current").length, "active plans, still to collect", "deals-open")}
+    ${tile("Past due", money(sumRem("behind")), byBal("behind").length, "a payment failed, plan still open", "deals-behind")}
+    ${tile("Cancelled", money(sumRem("cancelled")), byBal("cancelled").length, "plan is dead or refunded, do not expect this", "deals-cancelled")}
+    ${tile("Settled", money(sumRem("settled")), byBal("settled").length, "paid the overdue link, rest forgiven", "deals-settled")}
+  </div></div>
+  <div class="sec card"><div class="sec-h"><h2>Past due</h2><span class="note">most owed first</span></div>${planTable(byBal("behind"))}</div>
+  <div class="sec card"><div class="sec-h"><h2>Refunds</h2><span class="tag">${esc(r.label)}</span></div>
+    ${m.refunds.length ? `<table><tr><th>Name</th><th>Paid</th><th>Amount paid</th><th>Refunded</th><th>Refund date</th></tr>${m.refunds.map(p => `<tr><td>${esc(p.name)}</td><td>${fmtD(p.at)}</td><td>${money(p.amount)}</td><td>${money(p.refunded)}</td><td>${fmtD(new Date(p.refundedT).toISOString())}</td></tr>`).join("")}</table>` : `<div class="muted">No refunds in this period.</div>`}
   </div>
   </div>
 
@@ -311,8 +325,11 @@ function render(){
   <div class="sec card"><div class="sec-h"><h2>Data checks</h2><span class="note">run on every refresh · built in ${Math.round((D.buildMs||0)/1000)}s</span></div>
     <div class="pills" style="margin-bottom:10px">${srcPills}</div>
     <table><tr><th>check</th><th>result</th><th>what</th></tr>
-    ${D.checks.map(c => `<tr><td class="mono">${esc(c.id)}</td><td style="text-align:left;color:${c.ok ? "var(--good)" : c.level === "warn" ? "var(--warn)" : "var(--crit)"}">${c.ok ? "ok" : (c.level === "warn" ? "warn" : "FAIL")}</td><td style="text-align:left">${esc(c.msg)}</td></tr>`).join("")}</table>
-    <div class="muted small" style="margin-top:8px">Left out on the way in: ${Object.entries(D.dropped).filter(([k,v]) => v).map(([k,v]) => v + " " + ({test:"test bookings",gcal:"Google Calendar sync rows",dupe:"duplicate rows",kora:"Kora calls",noContact:"bookings waiting on a contact read"}[k] || k)).join(" · ") || "nothing"}.</div>
+    ${D.checks.map(c => `<tr><td class="mono">${esc(c.id)}</td><td style="text-align:left;color:${c.ok ? "var(--good)" : c.level === "warn" ? "var(--warn)" : "var(--crit)"}">${c.ok ? "ok" : (c.level === "warn" ? "warn" : "FAIL")}</td><td style="text-align:left">${esc(c.msg)}${Array.isArray(c.detail) && c.detail.length ? `<details><summary class="small muted" style="font-weight:500">show ${c.detail.length}</summary><div class="small">${c.detail.map(esc).join("<br>")}</div></details>` : ""}</td></tr>`).join("")}</table>
+    <div class="muted small" style="margin-top:8px">Left out on the way in: ${Object.entries(D.dropped).filter(([k,v]) => v).map(([k,v]) => v + " " + ({test:"test bookings",gcal:"Google Calendar sync rows",dupe:"duplicate rows",kora:"Kora calls",support:"refund / support calls",noContact:"bookings waiting on a contact read"}[k] || k)).join(" · ") || "nothing"}.</div>
+  </div>
+  <div class="sec card"><div class="sec-h"><h2>Text messages</h2><span class="note">${textLine(r)}</span></div>
+    <details><summary class="small muted" style="font-weight:500">By provider and rep</summary><div style="margin-top:10px">${texts(r)}</div></details>
   </div>
   </div>
   `;
@@ -324,7 +341,7 @@ function state(k, v, d, list, cls){ return `<div class="state ${cls || ""}" data
 function flowRow(k, v, max, color, note, d, list){ return `<div class="row"><div class="lbl">${k}</div><div class="bar" data-list="${list}"><i style="background:${color};width:${max ? Math.max(8, 100 * v / max) : 0}%">${num(v)}</i></div><div class="meta">${d || ""}</div></div>`; }
 function rate(k, v, f, d, fmt, list){ const show = v == null ? "—" : (fmt ? fmt(v) : pct(v, 1)); return `<div class="card tile" ${list ? `data-list="${list}"` : `style="cursor:default"`}><div class="k">${k}</div><div class="v sm">${show}</div><div class="d"><span class="muted">${f}</span>${d ? "<br>" + d : ""}</div></div>`; }
 
-const OUT = [["won","Won","#9AD9B3"],["deposit","Deposit","#C9EBD6"],["followup","Follow-up","#A9C8F2"],["lost","Lost","#F6D97A"],["dq","DQ","#F3A6A2"],["noshow","No-show","#D9D4D1"],["owedx","Owed (no dispo)","#F1C4B5"]];
+const OUT = [["won","Won","#9AD9B3"],["deposit","Deposit","#C9EBD6"],["followup","Follow-up","#A9C8F2"],["lost","Lost","#F6D97A"],["dq","DQ","#F3A6A2"],["noshow","No-show","#D9D4D1"],["owedx","No form yet","#F1C4B5"]];
 function outcomeClass(b){ if (b.outcome === "owed") return "owedx"; if (b.outcome === "noshow") return "noshow"; const c = b.dispoClass; if (c === "deposit") return "deposit"; if (b.won) return "won"; return ["followup","lost","dq"].includes(c) ? c : "followup"; }
 function outcomes(m){
   const held = m.B.filter(b => ["showed","noshow","owed"].includes(b.outcome)); const cnt = {}; held.forEach(b => { const k = outcomeClass(b); cnt[k] = (cnt[k] || 0) + 1; });
@@ -340,11 +357,34 @@ function scorecard(m){
     const key = total ? "all" : r.closer;
     return `<tr class="${total ? "total" : ""} ${!total && !r.onRoster ? "warnrow" : ""}"><td>${esc(r.closer)}${!total && !r.onRoster && r.closer !== "Unassigned" ? ' <span class="small">(not on roster)</span>' : ""}</td>
       <td class="c" data-list="c-all|${esc(key)}">${B.length}</td><td class="c" data-list="c-showed|${esc(key)}">${showed}</td><td>${pct(T.showed, T.happened)}<span class="muted small"> · ${T.happened}</span></td><td class="c" data-list="c-qualified|${esc(key)}">${q}</td><td class="c" data-list="c-won|${esc(key)}">${won.length}</td>
-      <td>${pct(T.won, T.showed)}</td><td>${T.showed ? money(T.revenue / T.showed) : "—"}</td><td>${T.showed ? money(T.cash / T.showed) : "—"}</td><td>${won.length ? money(cash / won.length) : "—"}</td><td>${money(rev)}</td><td>${money(cash)}</td><td class="c" data-list="c-owed|${esc(key)}">${c("owed")}</td></tr>`; };
+      <td>${pct(T.won, T.showed)}</td><td>${money(cash)}</td><td>${won.length ? money(rev / won.length) : "—"}</td><td class="c" data-list="c-owed|${esc(key)}">${c("owed")}</td></tr>`; };
   const list = Object.values(rows).sort((a,b) => (b.onRoster - a.onRoster) || (b.B.length - a.B.length));
-  return `<table><tr><th>Closer</th><th>Booked</th><th>Showed</th><th>Show rate since 10/15</th><th>Qualified</th><th>Won</th><th>Close rate since 10/15</th><th>$ / show</th><th>Cash / call</th><th>AOV</th><th>Revenue</th><th>Cash banked</th><th>Owed</th></tr>
+  return `<table><tr><th>Closer</th><th>Calls</th><th>Showed</th><th>Show rate</th><th>Qualified</th><th>Won</th><th>Close rate</th><th>Cash banked</th><th>Average deal</th><th>No form yet</th></tr>
     ${list.map(r => line(r, false)).join("")}${line({ closer:"Total", B:m.B, onRoster:true }, true)}</table>
-    <div class="muted small" style="margin-top:6px">Rates, $ / show and cash / call use calls since Oct 15. The small number after show rate is how many of those calls happened.</div>`;
+    <div class="muted small" style="margin-top:6px">Rates use calls since Oct 15. The small number after show rate is how many calls were due to happen. Average deal = full value sold ÷ deals won.</div>`;
+}
+function setters(r){
+  const all = S.D.discovery || [], L = all.filter(b => inR(b.startAt, { from:r.from, to:Math.min(r.to, Date.now()) })), up = all.filter(b => b.outcome === "upcoming");
+  const c = (A, k) => A.filter(b => b.outcome === k).length, due = A => A.filter(b => ["showed","noshow","owed"].includes(b.outcome)), marked = A => c(A,"showed") + c(A,"noshow");
+  const row = (n, A, U, total) => `<tr class="${total ? "total" : ""}"><td>${esc(n)}</td><td class="c" data-list="d-all|${esc(n)}">${A.length}</td><td>${c(A,"showed")}</td><td>${c(A,"noshow")}</td><td>${c(A,"cancelled")}</td><td class="c" data-list="d-owed|${esc(n)}">${c(A,"owed")}</td><td>${pct(c(A,"showed"), marked(A))}</td><td class="c" data-list="d-moved|${esc(n)}">${A.filter(b => b.moved).length}</td><td>${A.filter(b => b.won).length}</td><td>${U.length}</td></tr>`;
+  const names = [...new Set(L.concat(up).map(b => b.setter))].sort();
+  return `<div class="sec"><div class="grid g4">
+    ${tile("Discovery calls", num(L.length), L.length, "15 min calls due in the period", "d-all|Total")}
+    ${tile("Showed", c(L,"showed"), marked(L), `of ${marked(L)} calls that were marked`, "d-showed|Total")}
+    ${tile("Not marked", c(L,"owed"), c(L,"owed"), "call time passed, no result in HighLevel", "d-owed|Total")}
+    ${tile("Moved to a closer", L.filter(b => b.moved).length, L.filter(b => b.moved).length, "booked a strategy call after", "d-moved|Total")}
+  </div></div>
+  ${c(L,"owed") ? `<div class="needs"><b>Not reliable yet:</b> ${c(L,"owed")} of ${due(L).length} calls have no result, so the show rate below is not the real one until setters mark them.</div>` : ""}
+  <div class="sec card"><div class="sec-h"><h2>Setters</h2><span class="tag">${esc(r.label)}</span><span class="note">calls on the She Creates Discovery Call calendar, by the day of the call · started Dec 14</span></div>
+  <table><tr><th>Setter</th><th>Calls</th><th>Showed</th><th>No-show</th><th>Cancelled</th><th>Not marked</th><th>Show rate (marked)</th><th>Moved to closer</th><th>Won</th><th>Coming up</th></tr>${names.map(n => row(n, L.filter(b => b.setter === n), up.filter(b => b.setter === n))).join("")}${row("Total", L, up, true)}</table></div>`;
+}
+function planTable(L){
+  return L.length ? `<table><tr><th>Name</th><th>Started</th><th>Last payment</th><th>Paid</th><th>Still owes</th></tr>${L.slice().sort((a,b) => b.remaining - a.remaining).map(d => `<tr><td>${esc(d.name)}</td><td>${fmtD(d.anchorAt)}</td><td>${fmtD(d.lastAt)}</td><td>${money(d.paid)}</td><td>${money(d.remaining)}</td></tr>`).join("")}</table>` : `<div class="muted">Nobody.</div>`;
+}
+function textLine(r){
+  if (!S.D.texts) return "no text data yet";
+  const rows = S.D.texts.rows.filter(x => inR(ptMidnight(x.day), { from: r.from - 864e5, to: r.to })), sum = k => rows.reduce((s,x) => s + x[k], 0);
+  return `${num(sum("sent"))} sent · ${pct(sum("failed"), sum("sent"))} failed · ${pct(sum("replied"), sum("sent"))} got a reply within ${S.D.texts.replyHours} h`;
 }
 function webinars(){
   const D = S.D, rows = D.cohorts.filter(c => c.zoom && c.date >= TRACKED_FROM).slice().reverse().slice(0, 12).map(c => {
@@ -355,9 +395,13 @@ function webinars(){
     const showed = bk.filter(b => b.outcome === "showed"), won = bk.filter(b => b.won);
     return { c, regs:regP.size, att: att ? att.attended : null, attM: att ? att.matched.length : 0, apps: appP.size, qual: qual.size, booked: bkP.size, showed: showed.length, won: won.length, noZoom: !att };
   });
+  // weeks with no webinar: calls booked more than 7 days after one stream and before the next belong to neither
+  const nextOf = d => D.cohorts.find(x => x.zoom && x.date > d), gapRow = c => { const n = nextOf(c.date), a = Date.parse(c.start) + 7 * 864e5, b = n ? Date.parse(n.start) : Date.now(); if (b <= a) return "";
+    const L = D.bookings.filter(x => !x.cohort && inR(x.bookedAt, { from:a, to:b })); if (!L.length) return "";
+    return `<tr class="muted"><td colspan="6">No webinar ${fmtD(new Date(a).toISOString())} to ${fmtD(new Date(b).toISOString())}: booked another way</td><td class="c" data-list="w-gap|${a}-${b}">${new Set(L.map(x => x.pid)).size}</td><td>${L.filter(x => x.outcome === "showed").length}</td><td>${L.filter(x => x.won).length}</td></tr>`; };
   return `<table><tr><th>Webinar</th><th>Registered</th><th>Watched live</th><th>Watched %</th><th>Applied</th><th>Can invest</th><th>Booked</th><th>Showed</th><th>Won</th></tr>
-  ${rows.map(r => `<tr><td>${fmtD(r.c.start)}${r.noZoom ? ' <span class="small muted">(no Zoom report)</span>' : ""}</td><td class="c" data-list="w-reg|${r.c.date}">${r.regs}</td><td class="c" data-list="w-att|${r.c.date}">${r.att == null ? "—" : r.att}</td><td>${r.att == null ? "—" : pct(r.att, r.regs)}</td><td class="c" data-list="w-app|${r.c.date}">${r.apps}</td><td class="c" data-list="w-qual|${r.c.date}">${r.qual}</td><td class="c" data-list="w-book|${r.c.date}">${r.booked}</td><td class="c" data-list="w-showed|${r.c.date}">${r.showed}</td><td class="c" data-list="w-won|${r.c.date}">${r.won}</td></tr>`).join("")}</table>
-  <div class="muted small" style="margin-top:6px">Registered = the week before the stream. Applied and booked = from the stream to the next one. ${S.D.capacity ? `Open Strategy slots next 7 days: <b>${num(S.D.capacity.openSlots)}</b>.` : ""}</div>`;
+  ${rows.map(r => gapRow(r.c) + `<tr><td>${fmtD(r.c.start)}${r.noZoom ? ' <span class="small muted">(no Zoom report)</span>' : ""}</td><td class="c" data-list="w-reg|${r.c.date}">${r.regs}</td><td class="c" data-list="w-att|${r.c.date}">${r.att == null ? "—" : r.att}</td><td>${r.att == null ? "—" : pct(r.att, r.regs)}</td><td class="c" data-list="w-app|${r.c.date}">${r.apps}</td><td class="c" data-list="w-qual|${r.c.date}">${r.qual}</td><td class="c" data-list="w-book|${r.c.date}">${r.booked}</td><td class="c" data-list="w-showed|${r.c.date}">${r.showed}</td><td class="c" data-list="w-won|${r.c.date}">${r.won}</td></tr>`).join("")}</table>
+  <div class="muted small" style="margin-top:6px">Registered = since the last stream (so after a break it holds more than one week). Applied and booked = the 7 days after the stream. ${S.D.capacity ? `Open Strategy slots next 7 days: <b>${num(S.D.capacity.openSlots)}</b>.` : ""}</div>`;
 }
 /* ---- Sankey: people who registered in the range, followed step by step ---- */
 function funnelPeople(r){
@@ -470,8 +514,8 @@ function texts(r){
 function listFor(key){
   const D = S.D, r = range(), m = metrics(r), P = D.people, name = pid => (P[pid] && P[pid].name) || "(no name)";
   const ghl = pid => P[pid] && P[pid].contactId && CFG.GHL_LOC ? `https://app.gohighlevel.com/v2/location/${CFG.GHL_LOC}/contacts/detail/${P[pid].contactId}` : "";
-  const bRow = b => ({ name: name(b.pid), when: fmtDT(b.startAt), booked: fmtDT(b.bookedAt), calendar: b.cal, closer: b.closer, outcome: b.outcome + (b.rebookedFor ? " · rebooked for " + fmtDT(b.rebookedFor) : "") + (b.showedBy === "whop" ? " (proven by Whop)" : "") + (b.dispoOutcome ? " · " + b.dispoOutcome : ""), qualified: b.qualified ? "yes" : "", won: b.won ? (b.dealDeposit ? "plan " : "PIF ") + money(b.dealPaid) : (b.reportedNotBanked ? "reported, not banked" : ""), link: ghl(b.pid) });
-  const pRow = p => ({ name: p.name || name(p.pid), when: fmtDT(p.at), amount: money(p.net), kind: p.kind + (p.deposit ? " (plan)" : ""), product: p.productName, method: p.method || "", link: ghl(p.pid) });
+  const bRow = b => ({ name: name(b.pid), when: fmtDT(b.startAt), booked: fmtDT(b.bookedAt), calendar: b.cal, closer: b.closer, outcome: b.outcome + (b.rebookedFor ? " · rebooked for " + fmtDT(b.rebookedFor) : "") + (b.showedBy === "whop" ? " (proven by Whop)" : "") + (b.dispoOutcome ? " · " + b.dispoOutcome : ""), qualified: b.qualified ? "yes" : "", won: b.won ? (b.dealDeposit ? "plan " : "PIF ") + money(b.dealPaid) : (b.wonOnOther ? "won on her other call" : b.reportedNotBanked ? "marked closed, no payment" : ""), link: ghl(b.pid) });
+  const pRow = p => ({ name: p.name || name(p.pid), when: fmtDT(p.at), amount: money(p.amount), refunded: p.refunded ? money(p.refunded) : "", paidOn: p.processor || "", kind: p.kind + (p.deposit ? " (plan)" : ""), product: p.productName, method: p.method || "", link: ghl(p.pid) });
   const dRow = d => ({ name: d.name || name(d.pid), started: fmtDT(d.anchorAt), lastPayment: fmtDT(d.lastAt), paid: money(d.paid), contract: d.contract != null ? money(d.contract) : "—", remaining: d.remaining != null ? money(d.remaining) : "no schedule", type: d.deposit ? "plan" : "paid in full", balance: d.balanceState || "", link: ghl(d.pid) });
   const who = id => (D.config.users && D.config.users[id]) || "a team member";
   const cRow = b => ({ name: name(b.pid), call: fmtDT(b.startAt), cancelled: b.cancelledAt ? fmtDT(b.cancelledAt) : "", closer: b.closer, firstContact: b.touch ? fmtDT(b.touch.t) + " · " + b.touch.type.replace(/^custom_provider_/, "").replace(/_/g, " ") + " by " + who(b.touch.user) : "none", link: ghl(b.pid) });
@@ -480,20 +524,26 @@ function listFor(key){
   const byO = o => B.filter(b => b.outcome === o);
   const map = {
     "b-all": ["Booked", B, bRow], "b-showed": ["Showed", byO("showed"), bRow], "b-won": ["Won (banked)", B.filter(b => b.won), bRow], "b-qualified": ["Qualified booked", m.qualified, bRow], "b-qshows": ["Qualified calls that showed in this period (won column = closed on Whop)", m.tqShows, bRow],
-    "b-upcoming": ["Upcoming", byO("upcoming"), bRow], "b-cancelled": ["Cancelled (not rebooked)", byO("cancelled"), bRow], "b-rescheduled": ["Rescheduled (cancelled, then booked again)", byO("rescheduled"), bRow], "b-noshow": ["No-show", byO("noshow"), bRow], "b-owed": ["Owed: held, no dispo filed", byO("owed"), bRow],
+    "b-upcoming": ["Coming up", r.cohort ? byO("upcoming") : D.bookings.filter(b => b.outcome === "upcoming"), bRow], "b-cancelled": ["Cancelled (not rebooked)", byO("cancelled"), bRow], "b-rescheduled": ["Rescheduled (cancelled, then booked again)", byO("rescheduled"), bRow], "b-noshow": ["No-show", byO("noshow"), bRow], "b-owed": ["Owed: held, no dispo filed", byO("owed"), bRow],
     "b-unknown": ["Unknown (before the Dispo form)", byO("unknown"), bRow], "b-reported": ["Reported won on the dispo form, no Whop money", B.filter(b => b.reportedNotBanked), bRow],
-    "pay-all": ["SCA payments in the period", m.pay, pRow], "pay-first": ["First payments (new deals)", m.first, pRow], "pay-inst": ["Installments on earlier deals", m.inst, pRow],
-    "deals-open": ["Plans paying on schedule, with money still to collect", D.deals.filter(d => d.balanceState === "current"), dRow], "deals-behind": ["Plans behind: a balance and no payment for over a month", D.deals.filter(d => d.balanceState === "behind"), dRow],
+    "pay-all": ["SCA payments in the period", m.pay, pRow], "pay-first": ["First payments (new deals)", m.first, pRow], "pay-inst": ["Installments and overdue-link payments", m.inst.concat(m.settled), pRow], "pay-refunds": ["Refunds sent in the period", m.refunds, pRow],
+    "b-booked": ["Bookings made in the period", m.booked, bRow],
+    "deals-cancelled": ["Cancelled or refunded plans with money unpaid", D.deals.filter(d => d.balanceState === "cancelled"), dRow], "deals-settled": ["Settled with one overdue payment", D.deals.filter(d => d.balanceState === "settled"), dRow],
+    "deals-stillbilling": ["Settled, but the old plan is still open on Whop: cancel it there", D.deals.filter(d => d.stillBilling), d => Object.assign(dRow(d), { settledOn: fmtD(d.settledAt), chargedAgain: d.chargedAfterSettle ? "YES" : "no" })],
+    "deals-open": ["Active plans, with money still to collect", D.deals.filter(d => d.balanceState === "current"), dRow], "deals-behind": ["Past due on Whop", D.deals.filter(d => d.balanceState === "behind"), dRow],
     "b-cancel-yes": ["Cancelled, then contacted by the team", m.cancelYes, cRow], "b-cancel-no": ["Cancelled, not contacted since", m.cancelNo, cRow], "deals-pif": ["Paid in full, all-time", D.deals.filter(d => !d.deposit), dRow], "deals-plan": ["Payment plans started, all-time", D.deals.filter(d => d.deposit), dRow],
   };
   if (map[k]) return [map[k][0], map[k][1].map(map[k][2])];
   if (k.startsWith("o-")) { const o = k.slice(2); const held = B.filter(b => ["showed","noshow","owed"].includes(b.outcome) && outcomeClass(b) === o); return ["Outcome: " + (OUT.find(x => x[0] === o) || [o,o])[1], held.map(bRow)]; }
-  if (k.startsWith("c-")) { const what = k.slice(2); let L = B.filter(b => arg === "all" || (b.closer || "(no closer)") === arg); if (what === "showed") L = L.filter(b => b.outcome === "showed"); if (what === "won") L = L.filter(b => b.won); if (what === "qualified") L = L.filter(b => b.qualified && b.outcome !== "cancelled"); if (what === "owed") L = L.filter(b => b.outcome === "owed"); return [arg + " · " + what, L.map(bRow)]; }
+  if (k.startsWith("c-")) { const what = k.slice(2); let L = B.filter(b => arg === "all" || (b.closer || "Unassigned") === arg); if (what === "showed") L = L.filter(b => b.outcome === "showed"); if (what === "won") L = L.filter(b => b.won); if (what === "qualified") L = L.filter(b => b.qualified && b.outcome !== "cancelled" && b.outcome !== "rescheduled"); if (what === "owed") L = L.filter(b => b.outcome === "owed"); return [arg + " · " + what, L.map(bRow)]; }
+  if (k.startsWith("d-")) { const w = k.slice(2), L = (D.discovery || []).filter(b => inR(b.startAt, { from:r.from, to:Math.min(r.to, Date.now()) }) && (arg === "Total" || b.setter === arg) && (w === "all" || (w === "moved" ? b.moved : b.outcome === w)));
+    return ["Discovery calls · " + arg + (w === "all" ? "" : " · " + ({ owed:"not marked", moved:"moved to a closer" }[w] || w)), L.map(b => ({ name: name(b.pid), when: fmtDT(b.startAt), setter: b.setter, result: b.outcome === "owed" ? "not marked" : b.outcome, closerCall: b.movedTo ? fmtDT(b.movedTo) : "", won: b.won ? "yes" : "", link: ghl(b.pid) }))]; }
+  if (k === "w-gap") { const [a, z] = arg.split("-").map(Number); return ["Booked in weeks with no webinar", onePer(D.bookings.filter(x => !x.cohort && inR(x.bookedAt, { from:a, to:z }))).map(bRow)]; }
   if (k.startsWith("w-")) { const what = k.slice(2), c = arg;
     if (what === "reg") { const seen = new Set(); return ["Registered · " + c, D.registrations.filter(x => x.cohort === c && !seen.has(x.pid) && seen.add(x.pid)).map(x => ({ name: name(x.pid), when: fmtDT(x.at), source: x.source, first: x.first ? "first time" : "repeat", link: ghl(x.pid) }))]; }
     if (what === "att") { const a = D.attendance[c]; return ["Watched live · " + c + " (" + a.unmatched + " unmatched names not listed)", a.matched.map(x => ({ name: name(x.pid), minutes: x.minutes, matched: x.by, link: ghl(x.pid) }))]; }
     if (what === "app" || what === "qual") { const seen = new Set(); return [(what === "qual" ? "Can invest · " : "Applied · ") + c, D.applications.filter(a => a.cohort === c && (what === "app" || a.qualification === "Qualified")).sort((a,b) => Date.parse(b.at) - Date.parse(a.at)).filter(a => !seen.has(a.pid) && seen.add(a.pid)).map(a => ({ name: name(a.pid), when: fmtDT(a.at), qualification: a.qualification, source: a.source, link: ghl(a.pid) }))]; }
-    const L = D.bookings.filter(b => b.cohort === c && calOk(b)); return [what + " · " + c, (what === "showed" ? L.filter(b => b.outcome === "showed") : what === "won" ? L.filter(b => b.won) : L).map(bRow)]; }
+    const L = D.bookings.filter(b => b.cohort === c && calOk(b)); return [what + " · " + c, (what === "showed" ? L.filter(b => b.outcome === "showed") : what === "won" ? L.filter(b => b.won) : onePer(L)).map(bRow)]; }
   if (k === "sk") { const P2 = funnelPeople(r), row = p => ({ name: name(p.pid), webinar: p.cohort ? fmtD(p.cohort + "T12:00:00-07:00") : "", watched: p.attended ? "yes" : "", applied: p.applied ? "yes" : "", canInvest: p.qualified ? "yes" : "", booked: p.booked ? "yes" : "", showed: p.showed ? "yes" : "", closed: p.won ? "yes" : "", link: ghl(p.pid) });
     const nm = id => SK_NODES.find(x => x[0] === id)[1];
     if (arg.includes(">")) { const [a1, b1] = arg.split(">"); const fa = SK_TEST[a1], fb = SK_TEST[b1]; return [nm(a1) + " → " + nm(b1), P2.filter(p => fa(p) && fb(p)).map(row)]; }
@@ -513,6 +563,8 @@ function listFor(key){
     const n = Number(parts[1]); return [names[n] + (n ? " (watched live)" : ""), P2.filter(p => darkTo(p, n)).map(row)]; }
   return [key, []];
 }
+/* one row per person, her latest call (the webinar table counts people, not calls) */
+function onePer(L){ const seen = new Set(); return L.slice().sort((a, b) => Date.parse(b.startAt) - Date.parse(a.startAt)).filter(b => !seen.has(b.pid) && seen.add(b.pid)); }
 function showList(key){
   const [title, rows] = listFor(key);
   const cols = rows.length ? Object.keys(rows[0]).filter(c => c !== "link") : [];
@@ -525,18 +577,18 @@ function showList(key){
 
 /* ======================= HOW TO READ ======================= */
 const HOWTO = `<dl>
-<dt>Where every number comes from</dt><dd>Bookings and call outcomes: GHL calendars + the Call Disposition form. Cash: Whop, SCA products only (Kora, Español and the old low-ticket offer are excluded). Applications: Typeform. Registrations: the GHL signup form. Watched live: Zoom participant reports. Texts: GHL conversations (LC Phone and SendBlue both land there).</dd>
-<dt>Period</dt><dd>Booked = calls booked in the period, and showed / won follow those bookings wherever the call lands. Cash = payments that landed in the period, whoever they came from. Picking a webinar replaces the period with that night's cohort.</dd>
-<dt>Won</dt><dd>The person started an SCA deal on Whop between booking and 30 days after the call. A dispo "Closed - Won" with no Whop money is listed as "reported, not banked" and does not count.</dd>
-<dt>Cancelled vs Rescheduled</dt><dd>Rescheduled = a cancelled call where the same person booked again afterwards, or the dispo form said "Rescheduled". It is left out of cancel rate. Cancelled = cancelled and never rebooked. A new time set on the same GHL appointment is not a cancel and is not visible to the board.</dd>
-<dt>Owed vs Unknown</dt><dd>Owed = a call since 10/15 that happened with no dispo form. Unknown = the same before 10/15, when nobody marked calls; that history is shown, not judged.</dd>
-<dt>Dispo form wins</dt><dd>When a dispo form is filed for a call, its outcome is what the board shows, even if the GHL appointment status says something else. A form is matched to the call by appointment id, else by the person: the call on the form's date, or a call up to 45 days before it was filed (late forms), preferring one GHL did not cancel. A form that fits no booking (most often a follow-up call set up by hand) is listed, not counted.</dd>
-<dt>Qualified show rate</dt><dd>Show rate for calls where the person answered the application as Qualified (can invest), since 10/15.</dd>
-<dt>Qualified close rate</dt><dd>Close rate for the same Qualified calls: Qualified shows that closed on Whop ÷ Qualified shows, since 10/15. Click it to see the calls.</dd>
-<dt>Cancelled calls: followed up?</dt><dd>Contacted = after the cancel, someone on the team called (answered or not), texted, emailed or DMed her from GHL or SendBlue. Workflow, campaign and bulk messages do not count. Cancel time = when the appointment was last changed in GHL.</dd>
-<dt>Money</dt><dd>All cash comes from Whop. Still to collect = the balance on payment plans that are paying on schedule (the dispo form's deal value when there is one, else the Whop plan schedule). Behind = plans with a balance and no payment for one billing period plus 10 days. Old plans the same person replaced with a newer one are left out.</dd>
-<dt>Click anything</dt><dd>Every tile, bar, segment and scorecard number opens the list of people behind it, with GHL links and a CSV button. If a number looks wrong, open its list.</dd>
-<dt>Refresh</dt><dd>Data refreshes itself every 5 minutes. "Refresh data" pulls right now. Zoom reports exist only after a stream ends.</dd>
+<dt>Where the numbers come from</dt><dd>Calls: HighLevel calendars + the Call Disposition form. Cash: Whop and Commas, She Creates Academy only (Kora, Español and the old low-ticket offer are left out). Applications: Typeform. Watched live: Zoom.</dd>
+<dt>Period</dt><dd>Calls count on the day of the call. Cash counts on the day it was paid. Refunds count on the day they were sent back. Picking a webinar shows the calls booked in the 7 days after it.</dd>
+<dt>Won</dt><dd>She paid for the Academy on Whop or Commas within 30 days of the call. A deposit or first plan payment counts. A deal that is refunded later still counts as won, and the refund shows on its own. Two calls with one sale = one win.</dd>
+<dt>Paid with another email</dt><dd>If the call is marked Closed and the payment came from a different email, the board links them by a near-same email or by name. Every link is listed under Data checks.</dd>
+<dt>Show rate</dt><dd>Showed ÷ calls due to happen (cancelled and rescheduled calls are left out). A call with no form yet counts as not showed until the form is filed. Since 10/15.</dd>
+<dt>Close rate</dt><dd>Won ÷ showed. Since 10/15.</dd>
+<dt>Qualified show rate and close rate</dt><dd>The same two rates, only for people who answered the application as Qualified (can invest).</dd>
+<dt>Cancelled vs Rescheduled</dt><dd>Rescheduled = she cancelled and booked again within 30 days, or the form says Rescheduled. Cancelled = never rebooked. A new time set on the same HighLevel appointment is not visible to the board.</dd>
+<dt>Cancelled calls: followed up?</dt><dd>Contacted = after she cancelled, someone on the team called, texted, emailed or DMed her. Automatic and bulk messages do not count.</dd>
+<dt>The form wins</dt><dd>When a Call Disposition form is filed, its result is what the board shows, even if HighLevel says something else.</dd>
+<dt>Payment plans</dt><dd>On time = active on Whop. Past due = Whop says a payment failed. Cancelled = the plan is dead or the deal was refunded. Settled = she paid the one-payment overdue link.</dd>
+<dt>Click anything</dt><dd>Numbers open the list of people behind them. If a number looks wrong, open its list.</dd>
 </dl>`;
 
 /* ======================= BIND ======================= */
@@ -558,8 +610,8 @@ function loginView(msg){
   $("#go").onclick = go; $("#pw").onkeydown = e => { if (e.key === "Enter") go(); };
 }
 (async () => {
-  if (location.hash.startsWith("#local")) { const t = location.hash.slice(6); if (t) S.tab = t; /* harness preview: python3 -m http.server in sales-dashboard/, open index.html#local */
-    try { const r = await fetch("api/.data/dash-data.json"); S.D = await r.json(); CFG.GHL_LOC = S.D.config.loc || ""; render(); } catch (e) { showError(e); } return; }
+  if (window.__PREVIEW || location.hash.startsWith("#local")) { const t = location.hash.slice(6); if (t) S.tab = t; /* harness preview: python3 -m http.server in sales-dashboard/, open index.html#local */
+    try { S.D = window.__PREVIEW || await (await fetch("api/.data/public-data.json")).json(); CFG.GHL_LOC = S.D.config.loc || ""; render(); } catch (e) { showError(e); } return; }
   /* 2026-12-11 (Patrick): no password. The page loads straight away. */
   $("#app").innerHTML = `<div class="login card"><h1 style="font-size:22px">SCA Sales Dashboard</h1><div class="sub">Loading…</div></div>`;
   try { await load(false); } catch (err) { $("#app").innerHTML = ""; showError(err); }
